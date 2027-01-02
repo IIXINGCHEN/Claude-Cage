@@ -79,6 +79,7 @@ import {
   showDefaultDesktop,
   soleDesktopInstance,
   isMultiDesktopMode,
+  needsDesktopProfileChoice,
   workbenchAudioEnabled,
   workbenchYieldsClipboard,
 } from "./account-desktop-state.mjs";
@@ -1320,7 +1321,7 @@ function App() {
         ) {
           lastJob.current = next.job.id;
           await refreshSettings();
-          if (next.job.error) notify(next.job.error);
+          if (next.job.error && !needsDesktopProfileChoice(next.job)) notify(next.job.error);
         }
         if (next.ready) {
           const receivedScope = terminalLayoutScope(next, clientStorageKey("cage-terminal-splits"));

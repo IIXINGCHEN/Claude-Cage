@@ -1,3 +1,8 @@
+// The launch dialog handles this result. Avoid a second failure notification
+// from the workbench status poll while the user is choosing a profile.
+export const needsDesktopProfileChoice = job =>
+  job?.kind === "desktop-instance-start" && !job.canceled && job.recovery === "desktop-profile-choice";
+
 export const desktopTitle = (a) =>
   a.number ? `#${String(a.number).padStart(2, "0")} ${a.label}` : a.label;
 

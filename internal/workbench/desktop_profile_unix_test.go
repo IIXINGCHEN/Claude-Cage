@@ -61,7 +61,7 @@ func checkProfileFile(t *testing.T, path, value string) {
 }
 
 func TestDesktopProfileUpgrade(t *testing.T) {
-	for _, kind := range []string{"missing", "empty", "settings"} {
+	for _, kind := range []string{"missing", "empty", "settings", "cache"} {
 		t.Run(kind, func(t *testing.T) {
 			home := newLocalGuest(t).home
 			base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
@@ -73,6 +73,10 @@ func TestDesktopProfileUpgrade(t *testing.T) {
 				if err := os.MkdirAll(current, 0700); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if kind == "cache" {
+				putProfileFile(t, current+"/logs/main.log", "log")
+				putProfileFile(t, current+"/GPUCache/index", "cache")
 			}
 			if kind == "settings" {
 				putProfileFile(t, current+"/os-entry-points.json", "{}")
@@ -156,6 +160,9 @@ func TestDesktopProfileConflict(t *testing.T) {
 			old, current := base+"/data", base+"/home/.config/Claude"
 			putProfileFile(t, old+"/Cookies", "legacy")
 			putProfileFile(t, current+"/Cookies", "current")
+			const config = "/claude_desktop_config.json"
+			putProfileFile(t, old+config, `{"preferences":{"theme":"dark","legacy":true},"mcpServers":{"old":{}}}`)
+			putProfileFile(t, current+config, `{"preferences":{"theme":"light","current":true},"mcpServers":{"new":{}}}`)
 			s := testServer(t)
 			if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}, PendingDesktop: migrationID}); err != nil {
 				t.Fatal(err)
@@ -191,6 +198,20 @@ func TestDesktopProfileConflict(t *testing.T) {
 					t.Fatalf("start after selection: %+v", job)
 				}
 				checkProfileFile(t, current+"/Cookies", choice)
+			}
+			var merged struct {
+				Preferences map[string]any
+				MCPServers  map[string]any
+			}
+			data, err := os.ReadFile(current + config)
+			theme, server := "dark", "old"
+			if choice == "current" {
+				theme, server = "light", "new"
+			}
+			if err != nil || json.Unmarshal(data, &merged) != nil || merged.Preferences["theme"] != theme ||
+				merged.Preferences["legacy"] != true || merged.Preferences["current"] != true ||
+				len(merged.MCPServers) != 1 || merged.MCPServers[server] == nil {
+				t.Fatalf("preference merge changed selected profile or tools: %s %v", data, err)
 			}
 			archives, err := filepath.Glob(base + "/desktop-archives/*/profile/Cookies")
 			if err != nil || len(archives) != 1 {
