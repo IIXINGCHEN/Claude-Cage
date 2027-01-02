@@ -115,6 +115,8 @@ def main(guest, browser_id, *desktops):
             folder = checked(displays / instance)
             desktop(folder / "data")
             desktop(folder / "home/.config/Claude")
+            for slot in checked(folder / "desktop-archives").glob("*/profile"):
+                desktop(checked(slot))
             remove(folder / "authorization.json")
     forget_fields(config / ".claude.json", {"oauthaccount", "primaryapikey", "userid", "anonymousid", "firststarttime", "numstartups"})
     remove(config / ".credentials.json")

@@ -82,7 +82,7 @@ if [[ $scope == delete ]]; then
     exec 9>&-
     if [[ $profile == persistent ]]; then
       # Firefox and its keyring in home/ still belong to the account.
-      rm -rf -- "$base/data" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
+      rm -rf -- "$base/data" "$base/desktop-archives" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
       rm -f -- "$base/authorization.json" "$base/.authorization-imported.json" "$base/.authorization-import-failed" "$base/.authorization-imported.tmp"
     else
       chmod -R u+rwX -- "$base" 2>/dev/null || :
@@ -145,6 +145,18 @@ fi
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
 # Isolate account data and displays while inheriting the environment network.
 [[ $scope == shared ]] || exit 2
+# Only the cold Desktop launch owns migration. Keep stdin for keyring unlock.
+if [[ $action == start && ( -e "$base/data" || -L "$base/data" ) ]]; then
+  # is-active also returns false while the previous service is shutting down.
+  state=$(systemctl show --property=ActiveState --value "$unit.service" 2>/dev/null || :)
+  if [[ $state != inactive && $state != failed ]]; then
+    echo 'desktop-profile-busy' >&2
+    exit 1
+  fi
+  python3 -I - "$base" "${7:-}" <<'PYPROFILE'
+@desktop_profile@
+PYPROFILE
+fi
 props=("--property=EnvironmentFile=-/etc/workbench/environment")
 if [[ $observe == 1 ]]; then
   props+=("--property=Environment=CAGE_DESKTOP_OBSERVE_ACCOUNT=1")
@@ -418,12 +430,6 @@ else
   import_runtime=()
   if [[ -s "$base/authorization.json" ]]; then
     import_runtime=(/usr/bin/python3 -I /usr/local/lib/desktop-auth-import.py "$base")
-  fi
-  # Migrate legacy --user-data-dir profile into the standard $HOME/.config/Claude
-  # path so Desktop never sees a non-default userData directory trigger (d28).
-  if [[ -d "$base/data" && ! -e "$HOME/.config/Claude" ]]; then
-    mkdir -p "$HOME/.config"
-    mv "$base/data" "$HOME/.config/Claude"
   fi
   gpu_args=()
   if [[ -r /dev/dri/renderD128 && -w /dev/dri/renderD128 ]]; then

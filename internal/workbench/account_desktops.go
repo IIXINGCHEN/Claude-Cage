@@ -19,6 +19,9 @@ import (
 //go:embed linux-account-desktop.sh
 var linuxAccountDesktopBody string
 
+//go:embed desktop_profile.py
+var desktopProfile string
+
 //go:embed browser_frames.py
 var browserFrames string
 
@@ -29,7 +32,10 @@ func browserFrameCommand(run string) string {
 }
 
 var linuxAccountDesktop = "stop_default_desktop() {\n" + stopDefaultDesktop + "\n}\n" +
-	strings.Replace(linuxAccountDesktopBody, "@desktop_start_seconds@", fmt.Sprint(int(cage.ClaudeDesktopStartTimeout/time.Second)), 1)
+	strings.NewReplacer(
+		"@desktop_profile@", desktopProfile,
+		"@desktop_start_seconds@", fmt.Sprint(int(cage.ClaudeDesktopStartTimeout/time.Second)),
+	).Replace(linuxAccountDesktopBody)
 
 type desktopEntry struct {
 	ImportedSessions  int    `json:"imported_sessions,omitempty"`
@@ -65,7 +71,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var page string
+	var page, profileChoice string
 	var size displaySize
 	var scale string
 	if action == "resize" {
@@ -90,6 +96,20 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
 			page = browserHomeURL(s.preferences)
 			s.mu.Unlock()
+		}
+	} else if action == "start" {
+		var input struct {
+			Profile string `json:"profile"`
+		}
+		if !readJSON(w, r, &input) {
+			return
+		}
+		switch input.Profile {
+		case "", "legacy", "current":
+			profileChoice = input.Profile
+		default:
+			http.Error(w, "Desktop 数据选择无效", http.StatusBadRequest)
+			return
 		}
 	} else if r.Method == "POST" {
 		var input struct{}
@@ -249,7 +269,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 			return s.openAccountBrowserPage(ctx, owner, browserLink{URL: page})
 		}
-		return s.changeAccountDesktop(ctx, id, owner, action)
+		return s.changeAccountDesktopWithProfile(ctx, id, owner, action, profileChoice)
 	})
 }
 
@@ -314,6 +334,10 @@ on_display() {
 }
 
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
+	return s.changeAccountDesktopWithProfile(parent, instance, account, action, "")
+}
+
+func (s *Server) changeAccountDesktopWithProfile(parent context.Context, instance string, account claudeAccount, action, choice string) error {
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
 	}
@@ -359,9 +383,12 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 		code = "default"
 	}
 	if starting && action != "browser" && validClaudeID(instance) && s.hostToolsServing() {
-		prep := fmt.Sprintf("umask 077\nbase=\"$HOME/.local/share/desktop-profiles/%s\"\nif [ -d \"$base/data\" ] && [ ! -e \"$base/home/.config/Claude\" ]; then mkdir -p \"$base/home/.config\" && mv \"$base/data\" \"$base/home/.config/Claude\"; fi\nmkdir -p \"$base/home/.config/Claude\"", instance)
+		// Sync existing profiles in place. Only the locked launcher may move them.
+		prep := fmt.Sprintf(`umask 077
+base="$HOME/.local/share/desktop-profiles/%s"
+if [[ ! -e "$base/data" ]]; then mkdir -p "$base/home/.config/Claude"; fi`, instance)
 		if code == "default" {
-			prep += " \"$base/code\""
+			prep += "\n" + `mkdir -p "$base/code"`
 		}
 		if prepErr := s.runDesktopScript("set -euo pipefail\n"+prep+"\n", 15*time.Second); prepErr == nil {
 			s.syncHostToolsConfigNow(parent)
@@ -382,10 +409,18 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 		observe = "1"
 	}
 	command := fmt.Sprintf("exec /bin/bash -c %s -- %s %s %s %s %s %s", shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action, observe)
+	if choice != "" {
+		command += " " + shellescape.Quote(choice)
+	}
 	cmd := s.link().sshProgram(ctx, sshExecutable(), "-oLogLevel=ERROR", false, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = bytes.NewReader(key)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		if action == "start" {
+			if problem := desktopProfileProblem(output); problem != nil {
+				return problem
+			}
+		}
 		// The profile store redacts sensitive values before bounding the event.
 		_ = diagnostics.New(s.profile).Record("warn", "account-desktop", fmt.Sprintf("action=%s err=%v output=%s", action, errors.Join(ctx.Err(), err), bytes.TrimSpace(output)))
 		if action == "delete" {
@@ -408,6 +443,21 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 	}
 	if action == "delete" {
 		s.accountBrowserViews.Delete(instance)
+	}
+	return nil
+}
+
+// Match only the launcher's fixed error line. Never pass application output to the chooser.
+func desktopProfileProblem(output []byte) error {
+	for _, line := range bytes.Split(output, []byte("\n")) {
+		switch string(bytes.TrimSpace(line)) {
+		case "desktop-profile-choice":
+			return &jobRecoveryError{Recovery: "desktop-profile-choice", Err: errors.New("检测到两份 Desktop 数据，请在工作台打开此账号的 Desktop 并选择使用哪一份")}
+		case "desktop-profile-busy":
+			return errors.New("尚未确认原 Desktop 已关闭，请稍后重新打开")
+		case "desktop-profile-unavailable":
+			return errors.New("无法安全迁移 Desktop 数据，已停止启动。请检查账号目录权限和磁盘空间后重试")
+		}
 	}
 	return nil
 }

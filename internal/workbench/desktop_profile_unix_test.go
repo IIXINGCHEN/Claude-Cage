@@ -1,0 +1,233 @@
+//go:build !windows
+
+package workbench
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"al.essio.dev/pkg/shellescape"
+)
+
+const migrationID = "0123456789abcdef01234567"
+
+// Run the embedded launcher up to systemd-run with a private account home.
+// The new service must see the complete profile before it starts.
+func profileLauncher() string {
+	script := strings.NewReplacer("test -x /usr/bin/claude-desktop", ":",
+		". /usr/local/lib/desktop-start.sh", `desktop_start() {
+  touch "$base/started"
+  if [[ $action == start ]]; then
+    HOME="$base/home" XDG_RUNTIME_DIR="$base" /bin/bash "$program" --apps notify "$base" default legacy start
+  fi
+}
+desktop_follow() { wait "$1"; }`,
+		"/usr/local/bin/client_runtime.py", "/nonexistent-runtime",
+		"/usr/bin/python3 -I /usr/local/lib/desktop-identity.py", "true",
+		" claude-desktop ${gpu_args", " true ${gpu_args").Replace(linuxAccountDesktop)
+	return `flock() { :; }
+systemctl() { if [[ $1 == show ]]; then echo "${STATE:-inactive}"; else return 3; fi; }
+sudo() { :; }
+` + script
+}
+
+func launchProfile(t *testing.T, home, action string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("/bin/bash", "-c", profileLauncher(), "--", migrationID, "default", "shared", "persistent", action)
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func putProfileFile(t *testing.T, path, value string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkProfileFile(t *testing.T, path, value string) {
+	t.Helper()
+	if b, err := os.ReadFile(path); err != nil || string(b) != value {
+		t.Fatalf("%s: got %q, %v, want %q", path, b, err, value)
+	}
+}
+
+func TestDesktopProfileUpgrade(t *testing.T) {
+	for _, kind := range []string{"missing", "empty", "settings"} {
+		t.Run(kind, func(t *testing.T) {
+			home := newLocalGuest(t).home
+			base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
+			old, current := base+"/data", base+"/home/.config/Claude"
+			putProfileFile(t, old+"/Cookies", "old")
+			putProfileFile(t, old+"/Local Storage/leveldb/CURRENT", "state")
+			putProfileFile(t, base+"/home/.local/share/keyrings/login.keyring", "unchanged")
+			if kind != "missing" {
+				if err := os.MkdirAll(current, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind == "settings" {
+				putProfileFile(t, current+"/os-entry-points.json", "{}")
+				putProfileFile(t, current+"/claude_desktop_config.json", `{"preferences":{"theme":"dark"}}`)
+			}
+			for i := 0; i < 2; i++ {
+				if out, err := launchProfile(t, home, "start"); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+				checkProfileFile(t, current+"/Cookies", "old")
+				checkProfileFile(t, current+"/Local Storage/leveldb/CURRENT", "state")
+				checkProfileFile(t, base+"/home/.local/share/keyrings/login.keyring", "unchanged")
+				if kind == "settings" {
+					checkProfileFile(t, current+"/os-entry-points.json", "{}")
+					checkProfileFile(t, current+"/claude_desktop_config.json", `{"preferences":{"theme":"dark"}}`)
+				}
+				if _, err := os.Stat(old); !os.IsNotExist(err) {
+					t.Fatal("old path still active")
+				}
+			}
+		})
+	}
+}
+
+func TestDesktopProfileInterruptedAndRolledBack(t *testing.T) {
+	home := newLocalGuest(t).home
+	base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
+	old, current := base+"/data", base+"/home/.config/Claude"
+	// A crash after archiving the destination leaves the source and archive intact.
+	saved := base + "/desktop-archives/current-123/profile/Cookies"
+	putProfileFile(t, saved, "saved")
+	putProfileFile(t, old+"/Cookies", "first")
+	if out, err := launchProfile(t, home, "browser"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	checkProfileFile(t, old+"/Cookies", "first")
+	if out, err := launchProfile(t, home, "start"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	checkProfileFile(t, current+"/Cookies", "first")
+	checkProfileFile(t, saved, "saved")
+	// Opening the old browser can recreate a settings-only data directory.
+	putProfileFile(t, old+"/claude_desktop_config.json", "{}")
+	if out, err := launchProfile(t, home, "start"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	checkProfileFile(t, current+"/Cookies", "first")
+	checkProfileFile(t, saved, "saved")
+}
+
+func TestDesktopProfileMigrationFailureStopsLaunch(t *testing.T) {
+	home := newLocalGuest(t).home
+	base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
+	putProfileFile(t, base+"/data/Cookies", "private")
+	putProfileFile(t, base+"/home/.config/Claude/os-entry-points.json", "{}")
+	cmd := exec.Command("/bin/bash", "-c", profileLauncher(), "--", migrationID, "default", "shared", "persistent", "start")
+	cmd.Env = []string{"HOME=" + home, "STATE=deactivating", "PATH=/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "desktop-profile-busy") {
+		t.Fatalf("moved files while service was stopping: %v %s", err, out)
+	}
+	checkProfileFile(t, base+"/data/Cookies", "private")
+	if err := os.Symlink(home, base+"/desktop-archives"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := launchProfile(t, home, "start")
+	if err == nil || !strings.Contains(out, "desktop-profile-unavailable") {
+		t.Fatalf("failed migration should stop launch: %v, %s", err, out)
+	}
+	if _, err := os.Stat(base + "/started"); !os.IsNotExist(err) {
+		t.Fatal("started without migrated data")
+	}
+	checkProfileFile(t, base+"/data/Cookies", "private")
+	checkProfileFile(t, base+"/home/.config/Claude/os-entry-points.json", "{}")
+}
+
+func TestDesktopProfileConflict(t *testing.T) {
+	for _, choice := range []string{"current", "legacy"} {
+		t.Run(choice, func(t *testing.T) {
+			home := newLocalGuest(t).home
+			base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
+			old, current := base+"/data", base+"/home/.config/Claude"
+			putProfileFile(t, old+"/Cookies", "legacy")
+			putProfileFile(t, current+"/Cookies", "current")
+			s := testServer(t)
+			if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}, PendingDesktop: migrationID}); err != nil {
+				t.Fatal(err)
+			}
+			mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, func(command string) string {
+				// Skip installing system files and watching login events in this fixture.
+				if strings.Contains(command, "systemd-run --quiet --pipe") {
+					return "cat >/dev/null"
+				}
+				if strings.Contains(command, shellescape.Quote(linuxAccountDesktop)) {
+					return strings.Replace(command, shellescape.Quote(linuxAccountDesktop), shellescape.Quote(profileLauncher()), 1)
+				}
+				return "exit 1"
+			})
+			start := func(body string) Job {
+				t.Helper()
+				r := request(s, "POST", "/api/desktop-instances/"+migrationID+"/start", s.origin, body, true)
+				if r.Code != 200 {
+					t.Fatalf("start: %d %s", r.Code, r.Body.String())
+				}
+				return awaitJobIdle(t, &s.jobs)
+			}
+			if job := start("{}"); job.Recovery != "desktop-profile-choice" {
+				t.Fatalf("no choice offered: %+v", job)
+			}
+			checkProfileFile(t, old+"/Cookies", "legacy")
+			checkProfileFile(t, current+"/Cookies", "current")
+			if _, err := os.Stat(base + "/started"); !os.IsNotExist(err) {
+				t.Fatal("started before selection")
+			}
+			for _, body := range []string{`{"profile":"` + choice + `"}`, "{}"} {
+				if job := start(body); job.Error != "" || job.Canceled {
+					t.Fatalf("start after selection: %+v", job)
+				}
+				checkProfileFile(t, current+"/Cookies", choice)
+			}
+			archives, err := filepath.Glob(base + "/desktop-archives/*/profile/Cookies")
+			if err != nil || len(archives) != 1 {
+				t.Fatalf("missing or repeated backup: %v %v", archives, err)
+			}
+			other := "legacy"
+			if choice == "legacy" {
+				other = "current"
+			}
+			checkProfileFile(t, archives[0], other)
+		})
+	}
+}
+
+func TestDesktopProfileSettings(t *testing.T) {
+	home := newLocalGuest(t).home
+	base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
+	old, current := base+"/data", base+"/home/.config/Claude"
+	const name = "/claude_desktop_config.json"
+	putProfileFile(t, old+"/Cookies", "legacy")
+	putProfileFile(t, old+name, `{"preferences":{"theme":"dark"},"mcpServers":{"computer":{"command":"own"}}}`)
+	const settings = `{"preferences":{"theme":"light","sidebarMode":"chat"},"mcpServers":{"computer":{"command":"other"}}}`
+	putProfileFile(t, current+name, settings)
+	if out, err := launchProfile(t, home, "start"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	b, err := os.ReadFile(current + name)
+	var result struct {
+		Preferences map[string]string
+		MCPServers  map[string]map[string]string
+	}
+	if err != nil || json.Unmarshal(b, &result) != nil || result.Preferences["theme"] != "dark" || result.Preferences["sidebarMode"] != "chat" || result.MCPServers["computer"]["command"] != "own" {
+		t.Fatalf("lost or overwritten Desktop settings: %v %s", err, b)
+	}
+	archived, err := filepath.Glob(base + "/desktop-archives/*/profile" + name)
+	if err != nil || len(archived) != 1 {
+		t.Fatalf("missing settings backup: %v %v", archived, err)
+	}
+	checkProfileFile(t, archived[0], settings)
+}

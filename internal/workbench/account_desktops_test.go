@@ -354,6 +354,13 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	archive := filepath.Join(targetDir, "desktop-archives", "legacy-123", "profile", "Cookies")
+	if err := os.MkdirAll(filepath.Dir(archive), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	readonlyFile := filepath.Join(targetDir, "data", "locked")
 	if err := os.WriteFile(readonlyFile, []byte("x"), 0400); err != nil {
 		t.Fatal(err)
@@ -382,6 +389,9 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("delete Desktop: %v: %s", err, out)
+	}
+	if _, err := os.Stat(archive); !os.IsNotExist(err) {
+		t.Fatal("archived Desktop login survived deletion")
 	}
 	if _, err := os.Stat(readonlyFile); !os.IsNotExist(err) {
 		t.Fatal("Desktop application data survived deletion")

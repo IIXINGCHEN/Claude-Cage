@@ -222,7 +222,7 @@ func TestPrepareRebindClearsOnlySelectedLogin(t *testing.T) {
 			code := ".local/share/workbench/claude-accounts/" + a.ProfileID + "/config/"
 			logout := []string{firefox + "cookies.sqlite", firefox + "cookies.sqlite-wal", firefox + "sessionstore-backups/recovery.jsonlz4", firefox + "storage/default/https+++accounts.google.com/ls/data.sqlite", chrome + "Network/Cookies", chrome + "Local Storage/leveldb/data", base + "browser-session.pending", base + "browser-authorization.json", electron + "Cookies", electron + "Session Storage/LOG", code + ".credentials.json"}
 			if desktop != "default" {
-				logout = append(logout, base+"authorization.json")
+				logout = append(logout, base+"authorization.json", base+"home/.config/Claude/Cookies", base+"desktop-archives/legacy-123/profile/Cookies")
 			}
 			keep := []string{firefox + "places.sqlite", firefox + "prefs.js", firefox + "storage/default/moz-extension+++id/ls/data.sqlite", chrome + "Bookmarks", chrome + "History", chrome + "Preferences", electron + "claude-code-sessions/old", electron + "claude_desktop_config.json", code + "projects/project/history.jsonl", code + "settings.json", profiles + list.Accounts[1].ID + "/data/Cookies", ".claude/.credentials.json"}
 			for _, name := range append(logout, keep...) {
