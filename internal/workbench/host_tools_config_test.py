@@ -213,6 +213,17 @@ class HostToolsConfigTests(unittest.TestCase):
         config.unconfigure(self.home, "computer", ENTRY)
         self.assertEqual(json.loads(settings.read_text()), {})
 
+    def test_migrated_desktop_keeps_custom_server_permissions(self):
+        base = self.home / ".local/share/desktop-profiles/first"
+        settings = base / "code/settings.json"
+        self.write_json(settings, {"permissions": {"deny": ["WebFetch"]}})
+        own = {"command": "private-server"}
+        desktop = base / "home/.config/Claude/claude_desktop_config.json"
+        self.write_json(desktop, {"mcpServers": {"computer": own}})
+        config.configure(self.home, "computer", ENTRY, "", True)
+        self.assertEqual(json.loads(settings.read_text())["permissions"]["deny"], ["WebFetch"])
+        self.assertEqual(json.loads(desktop.read_text())["mcpServers"]["computer"], own)
+
     def test_upgraded_account_profiles_and_conflicting_desktop_endpoint(self):
         profile = self.home / ".local/share/desktop-profiles/first"
         code, data = profile / "code", profile / "data"

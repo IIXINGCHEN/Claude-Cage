@@ -27,16 +27,20 @@ def profile_files(home):
     return files
 
 
+def numbered_desktops(home, base):
+    # Both can exist until the first cold Desktop launch.
+    return [path for path in (base / "home/.config/Claude", base / "data")
+            if path.is_dir() and unlinked(home, path)]
+
+
 def desktop_config_dirs(home):
     dirs = []
     default = home / ".config/Claude"
     if default.is_dir():
         dirs.append(default)
     desktops = home / ".local/share/desktop-profiles"
-    for d in sorted(desktops.glob("*/home/.config/Claude")):
-        if d.is_dir():
-            dirs.append(d)
-    dirs += [d for d in sorted(desktops.glob("*/data")) if d.is_dir()]
+    for base in sorted(desktops.glob("*")):
+        dirs.extend(numbered_desktops(home, base))
     return dirs
 
 
@@ -283,17 +287,18 @@ def sync_terminal_rules(home, name, entry, enabled, desktop_entry, records, stat
                 owned = records.setdefault(str(settings), {})
                 for kind, rules in records.pop(str(former)).items():
                     owned[kind] = list(dict.fromkeys(owned.get(kind, []) + rules))
-        desktop = None
+        desktops = []
         if is_default:
-            desktop = home / ".config/Claude"
+            desktops = [home / ".config/Claude"]
         elif profile.parent.name == "code":
-            desktop = profile.parent.parent / "data"
+            desktops = numbered_desktops(home, profile.parent.parent)
         desired = {}
         if enabled and configured_server(profile, name, entry):
             # Desktop and Code may share a settings file. A user's own server
             # named "computer" must never inherit the built-in tool approvals.
-            if (desktop is None or not desktop.is_dir() or
-                    configured_server(desktop / "claude_desktop_config.json", name, desktop_entry)):
+            if all(not desktop.is_dir() or
+                   configured_server(desktop / "claude_desktop_config.json", name, desktop_entry)
+                   for desktop in desktops):
                 desired["deny"] = ["mcp__terminal__run_in_terminal"]
         update_rules(settings, desired, records, state_path)
     save_managed_rules(state_path, {p: rules for p, rules in records.items() if Path(p).is_file()})

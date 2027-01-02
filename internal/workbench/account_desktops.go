@@ -359,9 +359,12 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 		code = "default"
 	}
 	if starting && action != "browser" && validClaudeID(instance) && s.hostToolsServing() {
-		prep := fmt.Sprintf("umask 077\nbase=\"$HOME/.local/share/desktop-profiles/%s\"\nif [ -d \"$base/data\" ] && [ ! -e \"$base/home/.config/Claude\" ]; then mkdir -p \"$base/home/.config\" && mv \"$base/data\" \"$base/home/.config/Claude\"; fi\nmkdir -p \"$base/home/.config/Claude\"", instance)
+		// Sync existing profiles in place. Only the locked launcher may move them.
+		prep := fmt.Sprintf(`umask 077
+base="$HOME/.local/share/desktop-profiles/%s"
+if [[ ! -e "$base/data" ]]; then mkdir -p "$base/home/.config/Claude"; fi`, instance)
 		if code == "default" {
-			prep += " \"$base/code\""
+			prep += "\n" + `mkdir -p "$base/code"`
 		}
 		if prepErr := s.runDesktopScript("set -euo pipefail\n"+prep+"\n", 15*time.Second); prepErr == nil {
 			s.syncHostToolsConfigNow(parent)
@@ -386,6 +389,11 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 	cmd.Stdin = bytes.NewReader(key)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		if action == "start" {
+			if problem := desktopProfileProblem(output); problem != nil {
+				return problem
+			}
+		}
 		// The profile store redacts sensitive values before bounding the event.
 		_ = diagnostics.New(s.profile).Record("warn", "account-desktop", fmt.Sprintf("action=%s err=%v output=%s", action, errors.Join(ctx.Err(), err), bytes.TrimSpace(output)))
 		if action == "delete" {
@@ -408,6 +416,19 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 	}
 	if action == "delete" {
 		s.accountBrowserViews.Delete(instance)
+	}
+	return nil
+}
+
+// Match only the launcher's fixed error line. Keep raw application output private.
+func desktopProfileProblem(output []byte) error {
+	for _, line := range bytes.Split(output, []byte("\n")) {
+		switch string(bytes.TrimSpace(line)) {
+		case "desktop-profile-busy":
+			return errors.New("尚未确认原 Desktop 已关闭，请稍后重新打开")
+		case "desktop-profile-unavailable":
+			return errors.New("无法安全迁移 Desktop 数据，已停止启动。请检查账号目录权限和磁盘空间后重试")
+		}
 	}
 	return nil
 }

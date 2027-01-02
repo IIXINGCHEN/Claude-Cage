@@ -27,21 +27,22 @@ def ensure_directory(path):
         raise OSError("History directory is unavailable")
 
 
-def session_ids(index, account, organization):
+def session_ids(index, account, organization, *additional):
     owned, others = set(), set()
-    if not directory(index):
-        return owned
-    for user in index.iterdir():
-        if not UUID.fullmatch(user.name) or not directory(user):
+    for index in (index, *additional):
+        if not directory(index):
             continue
-        for org in user.iterdir():
-            if not UUID.fullmatch(org.name) or not directory(org):
+        for user in index.iterdir():
+            if not UUID.fullmatch(user.name) or not directory(user):
                 continue
-            target = owned if (user.name, org.name) == (account, organization) else others
-            for path in org.glob("local_*.json"):
-                session_id = read_object(path).get("cliSessionId")
-                if isinstance(session_id, str) and UUID.fullmatch(session_id):
-                    target.add(session_id)
+            for org in user.iterdir():
+                if not UUID.fullmatch(org.name) or not directory(org):
+                    continue
+                target = owned if (user.name, org.name) == (account, organization) else others
+                for path in org.glob("local_*.json"):
+                    session_id = read_object(path).get("cliSessionId")
+                    if isinstance(session_id, str) and UUID.fullmatch(session_id):
+                        target.add(session_id)
     return owned - others
 
 
@@ -175,35 +176,82 @@ def transfer(home, profile, config, runtime, old, old_org, new):
         fcntl.flock(lock, fcntl.LOCK_EX)
         ensure_directory(target.parent)
         ensure_directory(target)
-        used = {cli for p in target.glob("local_*.json")
-                if isinstance(cli := read_object(p).get("cliSessionId"), str)}
-        transcripts = {f.stem for project in projects.iterdir() if directory(project)
-                       for f in project.glob("*.jsonl") if regular(f) and f.stat().st_size}
-        count = 0
-        for path in source.glob("local_*.json"):
-            row = read_object(path)
-            cli = row.get("cliSessionId")
-            if (row.get("sessionId") != path.stem or not UUID.fullmatch(path.stem[6:])
-                    or not isinstance(cli, str) or not UUID.fullmatch(cli) or cli in used
-                    or row.get("isArchived") or row.get("isDeleted") or not row.get("cwd")
-                    or (target / path.name).exists() or (target / ("deleted_" + cli)).exists()
-                    or (source / ("deleted_" + cli)).exists()):
+        return import_entries(source, target, transcript_ids(projects),
+                              still_current=lambda: read_object(runtime) == desktop)
+
+
+def transcript_ids(projects):
+    return {f.stem for project in projects.iterdir() if directory(project)
+            for f in project.glob("*.jsonl") if regular(f) and f.stat().st_size}
+
+
+def import_entries(source, target, transcripts, *, still_current=None, duplicates=None):
+    used = {cli for p in target.glob("local_*.json")
+            if isinstance(cli := read_object(p).get("cliSessionId"), str)}
+    count = 0
+    for path in source.glob("local_*.json"):
+        row = read_object(path)
+        if duplicates is not None and row and row == read_object(target / path.name):
+            duplicates.append(path)
+            continue
+        cli = row.get("cliSessionId")
+        if (row.get("sessionId") != path.stem or not UUID.fullmatch(path.stem[6:])
+                or not isinstance(cli, str) or not UUID.fullmatch(cli) or cli in used
+                or row.get("isArchived") or row.get("isDeleted") or not row.get("cwd")
+                or (target / path.name).exists() or (target / ("deleted_" + cli)).exists()
+                or (source / ("deleted_" + cli)).exists()):
+            continue
+        if cli not in transcripts:
+            continue
+        entry = {k: row[k] for k in INDEX_FIELDS if isinstance(row.get(k), (str, int))}
+        prior = row.get("priorCliSessionIds")
+        if isinstance(prior, list):
+            entry["priorCliSessionIds"] = [sid for sid in prior if isinstance(sid, str) and sid in transcripts and UUID.fullmatch(sid)]
+        folder = row.get("folderPlace")
+        if isinstance(folder, dict):
+            entry["folderPlace"] = {k: folder[k] for k in ("cwd", "realPath") if isinstance(folder.get(k), str)}
+        if still_current is not None and not still_current():
+            raise ValueError("Desktop account changed")
+        if install_file(BytesIO(json.dumps(entry, ensure_ascii=False).encode()), target / path.name):
+            if duplicates is not None and row == entry:
+                duplicates.append(path)
+            used.add(cli)
+            count += 1
+    return count
+
+
+def merge_profiles(source, target, config):
+    """Join local Code lists only within the same account and organization."""
+    source, target = source / "claude-code-sessions", target / "claude-code-sessions"
+    projects = config / "projects"
+    if (not directory(source) or config.resolve() != config or not directory(projects)
+            or target.is_symlink()):
+        return []
+    # A new profile may not have a Code list yet. Only the bound Code
+    # identity or an existing matching list can establish the destination.
+    code = read_object(config / ".claude.json").get("oauthAccount")
+    bound = (code.get("accountUuid"), code.get("organizationUuid")) if isinstance(code, dict) else None
+    transcripts = None
+    duplicates = []
+    for user in source.iterdir():
+        if not UUID.fullmatch(user.name) or not directory(user):
+            continue
+        for org in user.iterdir():
+            if not UUID.fullmatch(org.name) or not directory(org):
                 continue
-            if cli not in transcripts:
+            dest = target / user.name / org.name
+            if dest.parent.is_symlink() or dest.is_symlink():
                 continue
-            entry = {k: row[k] for k in INDEX_FIELDS if isinstance(row.get(k), (str, int))}
-            prior = row.get("priorCliSessionIds")
-            if isinstance(prior, list):
-                entry["priorCliSessionIds"] = [sid for sid in prior if isinstance(sid, str) and sid in transcripts and UUID.fullmatch(sid)]
-            folder = row.get("folderPlace")
-            if isinstance(folder, dict):
-                entry["folderPlace"] = {k: folder[k] for k in ("cwd", "realPath") if isinstance(folder.get(k), str)}
-            if read_object(runtime) != desktop:
-                raise ValueError("Desktop account changed")
-            if install_file(BytesIO(json.dumps(entry, ensure_ascii=False).encode()), target / path.name):
-                used.add(cli)
-                count += 1
-        return count
+            if (user.name, org.name) != bound and not directory(dest):
+                continue
+            if transcripts is None:
+                transcripts = transcript_ids(projects)
+            ensure_directory(target)
+            ensure_directory(dest.parent)
+            ensure_directory(dest)
+            owned = session_ids(source, user.name, org.name, target)
+            import_entries(org, dest, transcripts & owned, duplicates=duplicates)
+    return [entry.relative_to(source.parent) for entry in duplicates]
 
 
 if __name__ == "__main__":

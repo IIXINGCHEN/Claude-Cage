@@ -1201,6 +1201,8 @@
   "新密码未能保存，原密码仍然有效": "Erayga sirta ah ee cusub lama kaydin karin; kii hore weli wuu shaqeeyaa",
   "新密码（留空保留原密码）": "Erayga sirta ah ee cusub (madhan uga tag si aad u hayso kii hore)",
   "新建 Claude Code 终端": "Terminal cusub oo Claude Code",
+  "尚未确认原 Desktop 已关闭，请稍后重新打开": "Lama xaqiijin in Desktop xirmay. Mar kale fur wax yar ka dib.",
+  "无法安全迁移 Desktop 数据，已停止启动。请检查账号目录权限和磁盘空间后重试": "Furitaanka waa la joojiyay maadaama xogta Desktop si ammaan ah loo wareejin waayay. Hubi oggolaanshaha galka akoonka iyo booska diskiga, ka dibna isku day mar kale.",
   "恢复默认 Desktop": "Soo celi Desktop-ka caadiga ah",
   "还原分屏": "Soo celi shaashadda qaybsan",
   "识别所有分屏": "Aqoonso dhammaan qaybaha",

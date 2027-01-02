@@ -81,6 +81,8 @@ export const operationMessageKeys = [
   "画面连接校验失败",
   "画面连接失败",
   "此环境尚未支持独立 Desktop",
+  "尚未确认原 Desktop 已关闭，请稍后重新打开",
+  "无法安全迁移 Desktop 数据，已停止启动。请检查账号目录权限和磁盘空间后重试",
   "此 Desktop 尚未启动",
   "浏览器尚未绑定账号",
   "请从原 Desktop 打开此账号",

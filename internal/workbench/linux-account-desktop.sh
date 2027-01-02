@@ -82,7 +82,7 @@ if [[ $scope == delete ]]; then
     exec 9>&-
     if [[ $profile == persistent ]]; then
       # Firefox and its keyring in home/ still belong to the account.
-      rm -rf -- "$base/data" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
+      rm -rf -- "$base/data" "$base/desktop-archives" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
       rm -f -- "$base/authorization.json" "$base/.authorization-imported.json" "$base/.authorization-import-failed" "$base/.authorization-imported.tmp"
     else
       chmod -R u+rwX -- "$base" 2>/dev/null || :
@@ -145,6 +145,25 @@ fi
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
 # Isolate account data and displays while inheriting the environment network.
 [[ $scope == shared ]] || exit 2
+if [[ $code == default ]]; then
+  config="$base/code"
+else
+  # Components older than the current names keep the data under the former
+  # one until the update moves it.
+  data="$HOME/.local/share/workbench"
+  if [[ ! -e $data && ! -L $data && -d $HOME/.local/share/cage ]]; then data="$HOME/.local/share/cage"; fi
+  config="$data/claude-accounts/$code/config"
+fi
+# Only the cold Desktop launch owns migration. Keep stdin for keyring unlock.
+if [[ $action == start && ( -e "$base/data" || -L "$base/data" ) ]]; then
+  # is-active also returns false while the previous service is shutting down.
+  state=$(systemctl show --property=ActiveState --value "$unit.service" 2>/dev/null || :)
+  if [[ $state != inactive && $state != failed ]]; then
+    echo 'desktop-profile-busy' >&2
+    exit 1
+  fi
+  python3 -I /usr/local/lib/desktop-profile.py "$base" "$config"
+fi
 props=("--property=EnvironmentFile=-/etc/workbench/environment")
 if [[ $observe == 1 ]]; then
   props+=("--property=Environment=CAGE_DESKTOP_OBSERVE_ACCOUNT=1")
@@ -168,16 +187,8 @@ code=$2
 profile=${3:-legacy}
 action=${4:-start}
 desktop_lang=${5:-}
+config=${6:-$base/code}
 prepare_display() {
-if [[ $code == default ]]; then
-  config="$base/code"
-else
-  # Components older than the current names keep the data under the former
-  # one until the update moves it.
-  data="$HOME/.local/share/workbench"
-  if [[ ! -e $data && ! -L $data && -d $HOME/.local/share/cage ]]; then data="$HOME/.local/share/cage"; fi
-  config="$data/claude-accounts/$code/config"
-fi
 mkdir -p "$config"
 # Desktop's Code tab starts the CLI without Cage's launch flags. Link the
 # shared skills and instructions and add shared settings first; a conflict
@@ -419,12 +430,6 @@ else
   if [[ -s "$base/authorization.json" ]]; then
     import_runtime=(/usr/bin/python3 -I /usr/local/lib/desktop-auth-import.py "$base")
   fi
-  # Migrate legacy --user-data-dir profile into the standard $HOME/.config/Claude
-  # path so Desktop never sees a non-default userData directory trigger (d28).
-  if [[ -d "$base/data" && ! -e "$HOME/.config/Claude" ]]; then
-    mkdir -p "$HOME/.config"
-    mv "$base/data" "$HOME/.config/Claude"
-  fi
   gpu_args=()
   if [[ -r /dev/dri/renderD128 && -w /dev/dri/renderD128 ]]; then
     gpu_args=(--use-gl=angle --use-angle=gl --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist)
@@ -461,5 +466,5 @@ desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --un
   --property=NotifyAccess=all --property="TimeoutStartSec=$start_timeout" --property=TimeoutStopSec=8 \
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
-  /bin/bash "$program" "$base" "$code" "$profile" "$action"
+  /bin/bash "$program" "$base" "$code" "$profile" "$action" "" "$config"
 launch_pending=

@@ -280,7 +280,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
           delay = Math.min(delay * 2, 500);
           job = await api("/agent/jobs/" + job.id);
         }
-        if (job.error || job.canceled) throw new Error(translate(job.error || "操作已取消"));
+        if (job.error || job.canceled) throw new Error(localizeBackendMessage(job.error || "操作已取消", translate));
       }
       // A cold start assigns a new generation. Mount only that display,
       // otherwise the catalog refresh immediately tears down its first stream.

@@ -17,6 +17,7 @@ let instances = [
   { id: instanceA, account_id: accountA, number: 1, label: "工作账号", running: false, dedicated: false },
   { id: pendingB, number: 0, label: "待登录 Desktop", running: false, dedicated: false },
 ];
+const starts = [];
 let defaultStopped = 0;
 let defaultRemoved = false;
 
@@ -64,6 +65,7 @@ try {
       const target = instances.find((item) => item.id === id);
       if (!target) return route.fulfill({ status: 404, contentType: "text/plain", body: "Not found" });
       if (action === "vnc-credentials") return route.fulfill({ json: { password: "fixture1" } });
+      if (action === "start") starts.push([id, req.postDataJSON()]);
       target.running = action === "start";
       return route.fulfill({ json: { id: "job-" + action, running: false } });
     }
@@ -94,6 +96,8 @@ try {
   await page.getByRole("button", { name: "#01 工作账号 · 未启动", exact: true }).click();
   const pane = page.locator(`#desktop-pane-${instanceA}`);
   await pane.waitFor();
+  assert.deepEqual(starts, [[instanceA, {}]]);
+  assert.equal(await page.getByRole("dialog").count(), 0);
   await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
   await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
   const runningRowButton = page.getByRole("button", { name: "#01 工作账号 · 运行中", exact: true });
@@ -124,6 +128,8 @@ try {
   await flatDesktopButton.click();
   const pendingPane = page.locator(`#desktop-pane-${pendingB}`);
   await pendingPane.waitFor();
+  assert.deepEqual(starts.filter(([id]) => id === pendingB), [[pendingB, {}]]);
+  assert.equal(await page.getByRole("dialog").count(), 0);
 
   // Hovering the flat row shows only the stop action (no delete/rename).
   await flatDesktopButton.hover();
