@@ -2260,7 +2260,7 @@ function App() {
           }
         >
           <div className="modal-body">
-            <p>{tr(dialog.body)}</p>
+            {Array.isArray(dialog.body) ? dialog.body.map(line => <p key={line}>{line}</p>) : <p>{tr(dialog.body)}</p>}
             {dialog.check && <label className="modal-check">
               <input type="checkbox" checked={Boolean(dialog.checked)} disabled={dialog.pending}
                 onChange={event => {

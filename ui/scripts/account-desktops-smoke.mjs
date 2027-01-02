@@ -105,15 +105,19 @@ try {
   // A canceled choice must leave both profiles intact and the instance stopped.
   const launch = page.getByRole("button", { name: "#01 工作账号 · 未启动", exact: true });
   await launch.click();
-  const chooser = page.getByRole("dialog", { name: "为 #01 工作账号 选择 Desktop 数据" });
+  const chooser = page.getByRole("dialog", { name: "打开 #01 工作账号 的 Claude Desktop" });
   await chooser.waitFor({ timeout: 5000 });
+  const guidance = await chooser.innerText();
+  assert.match(guidance, /提示登录.*尝试恢复登录/);
+  assert.match(guidance, /正常聊天.*继续使用/);
+  assert.match(guidance, /自动备份/);
   const hideNames = value => page.evaluate(hidden => {
     const key = "cage-hide-claude-account-names";
     localStorage.setItem(key, hidden ? "1" : "0");
     window.dispatchEvent(new StorageEvent("storage", { key }));
   }, value);
   await hideNames(true);
-  const masked = page.getByRole("dialog", { name: "为 #01 Claude 账号 选择 Desktop 数据" });
+  const masked = page.getByRole("dialog", { name: "打开 #01 Claude 账号 的 Claude Desktop" });
   await masked.waitFor();
   assert.doesNotMatch(await masked.innerText(), /工作账号/);
   await hideNames(false);
@@ -123,7 +127,7 @@ try {
   assert.deepEqual(starts, [[instanceA, undefined]]);
   assert.equal(instances[1].running, false);
   await launch.click();
-  await chooser.getByRole("button", { name: "使用升级前的数据" }).click();
+  await chooser.getByRole("button", { name: "尝试恢复登录" }).click();
 
   // Account name changes update both the open pane and the sidebar.
   const pane = page.locator(`#desktop-pane-${instanceA}`);
@@ -157,7 +161,7 @@ try {
 
   // Clicking the flat row opens the sole remaining instance directly.
   await flatDesktopButton.click();
-  await page.getByRole("dialog").getByRole("button", { name: "使用升级后的数据" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "继续使用" }).click();
   const pendingPane = page.locator(`#desktop-pane-${pendingB}`);
   await pendingPane.waitFor();
   assert.equal(choices.get(pendingB), "current");

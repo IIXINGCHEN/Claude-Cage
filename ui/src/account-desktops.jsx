@@ -290,11 +290,17 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         };
         let job = await run(url ? { url } : {});
         if (action === "start" && needsDesktopProfileChoice(job)) {
+          const restore = translate("尝试恢复登录");
+          const keep = translate("继续使用");
           const selected = await confirm({
-            ...desktopDialogTitles(account, name => translate("为 {0} 选择 Desktop 数据", name)),
-            body: translate("检测到两份数据。如果升级后丢失了登录状态，请选升级前的数据。如果已重新登录，请选升级后的数据。另一份会保留为备份。"),
-            secondary: translate("使用升级前的数据"),
-            confirm: translate("使用升级后的数据"),
+            ...desktopDialogTitles(account, name => translate("打开 {0} 的 Claude Desktop", name)),
+            body: [
+              translate("Cage 更新后找到了两份本地记录。只需选一次，另一份会自动备份。"),
+              translate("还在提示登录？选「{0}」，用更新前的记录打开。", restore),
+              translate("已经能正常聊天？选「{0}」，沿用现在的记录。", keep),
+            ],
+            secondary: restore,
+            confirm: keep,
           });
           if (selected !== true && selected !== "secondary") return;
           job = await run({ profile: selected === "secondary" ? "legacy" : "current" });
