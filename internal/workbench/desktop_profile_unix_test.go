@@ -27,6 +27,7 @@ func profileLauncher() string {
 }
 desktop_follow() { wait "$1"; }`,
 		"/usr/local/bin/client_runtime.py", "/nonexistent-runtime",
+		"/usr/local/lib/desktop-history.py", "../cage/desktop-history.py",
 		"/usr/bin/python3 -I /usr/local/lib/desktop-identity.py", "true",
 		" claude-desktop ${gpu_args", " true ${gpu_args").Replace(linuxAccountDesktop)
 	return `flock() { :; }
@@ -92,6 +93,9 @@ func TestDesktopProfileUpgrade(t *testing.T) {
 				if kind == "settings" {
 					checkProfileFile(t, current+"/os-entry-points.json", "{}")
 					checkProfileFile(t, current+"/claude_desktop_config.json", `{"preferences":{"theme":"dark"}}`)
+				}
+				if found, _ := filepath.Glob(base + "/desktop-archives/*/profile"); len(found) != 0 {
+					t.Fatal("unneeded second profile after automatic migration")
 				}
 				if _, err := os.Stat(old); !os.IsNotExist(err) {
 					t.Fatal("old path still active")
@@ -251,4 +255,106 @@ func TestDesktopProfileSettings(t *testing.T) {
 		t.Fatalf("missing settings backup: %v %v", archived, err)
 	}
 	checkProfileFile(t, archived[0], settings)
+}
+
+func TestDesktopProfileJoinsOnlyUsableCodeSessions(t *testing.T) {
+	const owner = "11111111-1111-1111-1111-111111111111"
+	const org = "22222222-2222-2222-2222-222222222222"
+	const before = "33333333-3333-3333-3333-333333333333"
+	const after = "44444444-4444-4444-4444-444444444444"
+	const deleted = "55555555-5555-5555-5555-555555555555"
+	const foreign = "66666666-6666-6666-6666-666666666666"
+	const missing = "77777777-7777-7777-7777-777777777777"
+	for _, choice := range []string{"legacy", "current", "expired"} {
+		t.Run(choice, func(t *testing.T) {
+			home := newLocalGuest(t).home
+			base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
+			old, current := base+"/data", base+"/home/.config/Claude"
+			active, other := current, old
+			if choice == "legacy" {
+				active, other = old, current
+			}
+			const index = "/claude-code-sessions/" + owner + "/" + org + "/"
+			for id, folder := range map[string]string{before: other, after: active, deleted: other, foreign: other, missing: other} {
+				dir := folder + index
+				if id == foreign {
+					dir = strings.Replace(dir, org, foreign, 1)
+				}
+				putProfileFile(t, dir+"local_"+id+".json", `{"cliSessionId":"`+id+`","sessionId":"local_`+id+`","cwd":"/work","title":"test","permissionMode":"bypassPermissions"}`)
+				if id != missing {
+					putProfileFile(t, base+"/code/projects/-work/"+id+".jsonl", `{"text":"body-`+id+`"}`)
+				}
+			}
+			putProfileFile(t, active+index+"deleted_"+deleted, "")
+			putProfileFile(t, active+"/Cookies", "keep")
+			putProfileFile(t, other+"/Cache/cache-entry", "discard")
+			arg := choice
+			if choice == "expired" {
+				arg = ""
+				cmd := exec.Command("python3", "-I", "-c", `import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("CREATE TABLE cookies(has_expires INTEGER,expires_utc INTEGER)")
+    db.execute("INSERT INTO cookies VALUES(1,13222310400000000)")`, other+"/Cookies")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v", out, err)
+				}
+			} else {
+				putProfileFile(t, other+"/Cookies", "unverified")
+			}
+			cmd := exec.Command("/bin/bash", "-c", profileLauncher(), "--", migrationID, "default", "shared", "persistent", "start", "0", arg)
+			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v", out, err)
+			}
+			checkProfileFile(t, current+"/Cookies", "keep")
+			for _, id := range []string{before, after} {
+				raw, err := os.ReadFile(current + index + "local_" + id + ".json")
+				var row map[string]any
+				if err != nil || json.Unmarshal(raw, &row) != nil || row["cliSessionId"] != id || (id == before && row["permissionMode"] != nil) {
+					t.Fatalf("unusable Code session %s: %s %v", id, raw, err)
+				}
+				checkProfileFile(t, base+"/code/projects/-work/"+row["cliSessionId"].(string)+".jsonl", `{"text":"body-`+id+`"}`)
+			}
+			if found, _ := filepath.Glob(current + "/claude-code-sessions/*/*/local_*.json"); len(found) != 2 {
+				t.Fatalf("unexpected Code sessions %v", found)
+			}
+			if found, _ := filepath.Glob(base + "/desktop-archives/*/profile/Cache"); len(found) != 0 {
+				t.Fatal("retained inactive cache")
+			}
+			if found, _ := filepath.Glob(base + "/desktop-archives/*/profile/Cookies"); choice == "expired" && len(found) != 0 {
+				t.Fatal("retained expired login")
+			}
+		})
+	}
+}
+
+func TestDesktopProfileBoundAccountWithoutNewCodeList(t *testing.T) {
+	home := newLocalGuest(t).home
+	base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
+	config := filepath.Join(home, ".local/share/workbench/claude-accounts", migrationID, "config")
+	const user = "11111111-1111-1111-1111-111111111111"
+	const org = "22222222-2222-2222-2222-222222222222"
+	const sid = "33333333-3333-3333-3333-333333333333"
+	const entry = "/claude-code-sessions/" + user + "/" + org + "/local_" + sid + ".json"
+	const body = `{"sessionId": "local_` + sid + `", "cliSessionId": "` + sid + `", "cwd": "/work"}`
+	putProfileFile(t, config+"/.claude.json", `{"oauthAccount":{"accountUuid":"`+user+`","organizationUuid":"`+org+`"}}`)
+	putProfileFile(t, config+"/projects/-work/"+sid+".jsonl", "original conversation")
+	putProfileFile(t, base+"/data"+entry, body)
+	putProfileFile(t, base+"/data/claude_desktop_config.json", `{"preferences":{"theme":"dark"}}`)
+	putProfileFile(t, base+"/home/.config/Claude/claude_desktop_config.json", `{"preferences":{"layout":"wide"}}`)
+	putProfileFile(t, base+"/home/.config/Claude/Cookies", "current")
+	cmd := exec.Command("/bin/bash", "-c", profileLauncher(), "--", migrationID, migrationID, "shared", "persistent", "start")
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	var row map[string]any
+	raw, err := os.ReadFile(base + "/home/.config/Claude" + entry)
+	if err != nil || json.Unmarshal(raw, &row) != nil || row["cliSessionId"] != sid {
+		t.Fatalf("missing account session: %v %s", err, raw)
+	}
+	checkProfileFile(t, config+"/projects/-work/"+sid+".jsonl", "original conversation")
+	if found, _ := filepath.Glob(base + "/desktop-archives/*/profile"); len(found) != 0 {
+		t.Fatal("retained already merged sessions and settings")
+	}
 }

@@ -110,7 +110,9 @@ try {
   const guidance = await chooser.innerText();
   assert.match(guidance, /提示登录.*尝试恢复登录/);
   assert.match(guidance, /正常聊天.*继续使用/);
-  assert.match(guidance, /自动备份/);
+  assert.match(guidance, /同一账号和组织.*本地 Code 会话/);
+  assert.match(guidance, /普通聊天.*Claude 账号/);
+  assert.doesNotMatch(guidance, /备份|本地记录/);
   const hideNames = value => page.evaluate(hidden => {
     const key = "cage-hide-claude-account-names";
     localStorage.setItem(key, hidden ? "1" : "0");

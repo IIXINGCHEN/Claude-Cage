@@ -295,9 +295,9 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
           const selected = await confirm({
             ...desktopDialogTitles(account, name => translate("打开 {0} 的 Claude Desktop", name)),
             body: [
-              translate("Cage 更新后找到了两份本地记录。只需选一次，另一份会自动备份。"),
-              translate("还在提示登录？选「{0}」，用更新前的记录打开。", restore),
-              translate("已经能正常聊天？选「{0}」，沿用现在的记录。", keep),
+              translate("同一账号和组织下，Cage 会自动合并有正文的本地 Code 会话。"),
+              translate("普通聊天跟随 Claude 账号，不会跨账号合并。"),
+              translate("更新后能正常聊天？选「{0}」。又提示登录？选「{1}」。", keep, restore),
             ],
             secondary: restore,
             confirm: keep,

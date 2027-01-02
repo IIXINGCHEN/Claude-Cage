@@ -121,6 +121,7 @@ func ClaudeDesktopInstallScript() string {
 // transfer workspace. Each way of opening a desktop session runs it first.
 func DesktopFileSupportScript() string {
 	return fileInputScript() +
+		"sudo tee /usr/local/lib/desktop-history.py >/dev/null <<'DESKTOP_HISTORY'\n" + desktopHistory + "\nDESKTOP_HISTORY\n" +
 		"sudo tee /usr/local/lib/desktop-start.sh >/dev/null <<'DESKTOP_START'\n" + desktopStart + "\nDESKTOP_START\n" + `
 sudo install -d -m 0755 /etc/workbench
 sudo python3 - <<'CAGE_DESKTOP_DOWNLOAD_CONFIG'
@@ -142,7 +143,6 @@ CAGE_DESKTOP_DOWNLOAD_CONFIG
 func ClaudeDesktopProvisionScript() string {
 	return "set -euo pipefail\n" + clientRuntimeScript() + sharedClipboardScript() + nativeInputScript() + DesktopFileSupportScript() + displayGovernorScript() +
 		"sudo install -d -m 0755 /etc/workbench\n" +
-		"sudo tee /usr/local/lib/desktop-history.py >/dev/null <<'DESKTOP_HISTORY'\n" + desktopHistory + "\nDESKTOP_HISTORY\n" +
 		"sudo tee /usr/local/libexec/claude-desktop-session >/dev/null <<'CAGE_CLAUDE_SESSION'\n" + claudeDesktopSession + "\nCAGE_CLAUDE_SESSION\n" +
 		"sudo tee /usr/local/libexec/claude-desktop-start >/dev/null <<'CAGE_CLAUDE_START'\n" + claudeDesktopStart + "\nCAGE_CLAUDE_START\n" +
 		"sudo chmod 0755 /usr/local/libexec/claude-desktop-session /usr/local/libexec/claude-desktop-start\n" + guestOpenScript() + `

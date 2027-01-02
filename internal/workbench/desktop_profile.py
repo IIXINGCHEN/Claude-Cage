@@ -1,14 +1,38 @@
 """Resolve one stopped Desktop's profile under the launch lock."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import runpy
+import shutil
+import sqlite3
 import sys
 import tempfile
+import time
 
 
 # Older Desktop versions wrote these files to the default directory even
 # when the Electron profile lived elsewhere. Unknown files may be user data.
 SETTINGS = {"claude_desktop_config.json", "os-entry-points.json"}
+CACHES = {"logs", "Crashpad", "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"}
+
+
+def expired_database(path):
+    # Only discard a complete Chromium database when every cookie has
+    # explicitly expired. Never read cookie values or alter a live database.
+    if path.is_symlink() or not path.is_file() or any(
+            os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")):
+        return False
+    now = (int(time.time()) + 11644473600) * 1_000_000  # Chromium epoch: 1601
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            total, expired = db.execute(
+                "SELECT count(*), count(CASE WHEN has_expires=1 AND typeof(expires_utc)='integer' "
+                "AND expires_utc>0 AND expires_utc<=? THEN 1 END) FROM cookies", (now,)).fetchone()
+            return total == expired
+    except sqlite3.Error:
+        return False
 
 
 def has_profile_data(folder):
@@ -17,7 +41,12 @@ def has_profile_data(folder):
             return True
         if entry.name in SETTINGS and entry.is_file():
             continue
-        if entry.name in {"logs", "Crashpad", "Cache", "Code Cache", "GPUCache"} and entry.is_dir():
+        if entry.name in CACHES | {"claude-code-sessions"} and entry.is_dir():
+            continue
+        if entry.name == "Cookies" and expired_database(entry):
+            continue
+        if entry.name == "Network" and entry.is_dir() and all(
+                item.name == "Cookies" and expired_database(item) for item in entry.iterdir()):
             continue
         return True
     return False
@@ -87,7 +116,62 @@ def preserve_settings(source, target, *, preferences_only=False):
                 Path(tmp.name).unlink(missing_ok=True)
 
 
-def migrate(base, choice):
+def remove_empty(folder):
+    if not any(folder.iterdir()):
+        folder.rmdir()
+
+
+def settings_in_use(src, dst):
+    if not all(not p.is_symlink() and p.is_file() for p in (src, dst)):
+        return False
+    original, current = src.read_bytes(), dst.read_bytes()
+    if original == current:
+        return True
+    if src.name != "claude_desktop_config.json":
+        return False
+    try:
+        extra, active = json.loads(original), json.loads(current)
+    except ValueError:
+        return False
+    if (not isinstance(extra, dict) or not isinstance(active, dict)
+            or extra.keys() - {"preferences"}):
+        return False
+    prefs, merged = extra.get("preferences", {}), active.get("preferences", {})
+    return (isinstance(prefs, dict) and isinstance(merged, dict)
+            and all(k in merged and merged[k] == v for k, v in prefs.items()))
+
+
+def discard_redundant(inactive, active, duplicates):
+    # Only after the active profile is in place. Unknown files and conflicting
+    # settings may be the only copy of a user's work.
+    for name in CACHES:
+        path = inactive / name
+        if not path.is_symlink() and path.is_dir():
+            shutil.rmtree(path)
+    for name in SETTINGS:
+        src, dst = inactive / name, active / name
+        if settings_in_use(src, dst):
+            src.unlink()
+    parents = set()
+    for relative in duplicates:
+        entry = inactive / relative
+        entry.unlink()
+        parents.update(inactive / folder for folder in relative.parents if folder != Path("."))
+    for folder in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+        remove_empty(folder)
+    for folder in (inactive, inactive / "Network"):
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        if expired_database(folder / "Cookies"):
+            (folder / "Cookies").unlink()
+        if folder != inactive:
+            remove_empty(folder)
+    remove_empty(inactive)
+    remove_empty(inactive.parent)
+    remove_empty(inactive.parent.parent)
+
+
+def migrate(base, choice, config):
     old = base / "data"
     current = base / "home/.config/Claude"
     for folder in (old, current):
@@ -97,32 +181,40 @@ def migrate(base, choice):
         return
 
     current.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    backup = None
-    if current.exists():
-        old_used = has_profile_data(old)
-        both_used = old_used and has_profile_data(current)
-        if both_used and choice not in ("current", "legacy"):
-            raise SystemExit("desktop-profile-choice")
-        if not old_used or (both_used and choice == "current"):
-            preserve_settings(old, current, preferences_only=both_used)
-            archive(base, old, "legacy")
-            return
-        preserve_settings(current, old, preferences_only=both_used)
-        backup = archive(base, current, "current")
-
-    # No cross-device copy. After interruption between these renames the
-    # complete old profile is still at data/ and the next launch finishes.
-    try:
+    if not current.exists():
         old.rename(current)
-    except OSError:
-        if backup and not os.path.lexists(current):
-            backup.rename(current)
-            backup.parent.rmdir()
-        raise
+        return
+    old_used, current_used = has_profile_data(old), has_profile_data(current)
+    both_used = old_used and current_used
+    if both_used and choice not in ("current", "legacy"):
+        raise SystemExit("desktop-profile-choice")
+    use_old = old_used and (not current_used or choice == "legacy")
+    if not old_used and not current_used:
+        use_old = (old / "claude-code-sessions").is_dir() and not (current / "claude-code-sessions").is_dir()
+    active, other = (old, current) if use_old else (current, old)
+    has_sessions = (other / "claude-code-sessions").is_dir()
+    preserve_settings(other, active, preferences_only=both_used or has_sessions)
+    duplicates = []
+    if has_sessions:
+        history = runpy.run_path("/usr/local/lib/desktop-history.py")
+        duplicates = history["merge_profiles"](other, active, config)
+
+    saved = archive(base, other, "current" if use_old else "legacy")
+    if use_old:
+        # No cross-device copy. After interruption between these renames the
+        # complete old profile is still at data/ and the next launch finishes.
+        try:
+            old.rename(current)
+        except OSError:
+            if not os.path.lexists(current):
+                saved.rename(current)
+                saved.parent.rmdir()
+            raise
+    discard_redundant(saved, current, duplicates)
 
 
 if __name__ == "__main__":
     try:
-        migrate(Path(sys.argv[1]), sys.argv[2])
+        migrate(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
     except (ValueError, OSError, RuntimeError):
         raise SystemExit("desktop-profile-unavailable")

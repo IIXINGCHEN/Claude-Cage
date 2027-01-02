@@ -145,6 +145,15 @@ fi
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
 # Isolate account data and displays while inheriting the environment network.
 [[ $scope == shared ]] || exit 2
+if [[ $code == default ]]; then
+  config="$base/code"
+else
+  # Components older than the current names keep the data under the former
+  # one until the update moves it.
+  data="$HOME/.local/share/workbench"
+  if [[ ! -e $data && ! -L $data && -d $HOME/.local/share/cage ]]; then data="$HOME/.local/share/cage"; fi
+  config="$data/claude-accounts/$code/config"
+fi
 # Only the cold Desktop launch owns migration. Keep stdin for keyring unlock.
 if [[ $action == start && ( -e "$base/data" || -L "$base/data" ) ]]; then
   # is-active also returns false while the previous service is shutting down.
@@ -153,7 +162,7 @@ if [[ $action == start && ( -e "$base/data" || -L "$base/data" ) ]]; then
     echo 'desktop-profile-busy' >&2
     exit 1
   fi
-  python3 -I - "$base" "${7:-}" <<'PYPROFILE'
+  python3 -I - "$base" "${7:-}" "$config" <<'PYPROFILE'
 @desktop_profile@
 PYPROFILE
 fi
@@ -180,16 +189,8 @@ code=$2
 profile=${3:-legacy}
 action=${4:-start}
 desktop_lang=${5:-}
+config=${6:-$base/code}
 prepare_display() {
-if [[ $code == default ]]; then
-  config="$base/code"
-else
-  # Components older than the current names keep the data under the former
-  # one until the update moves it.
-  data="$HOME/.local/share/workbench"
-  if [[ ! -e $data && ! -L $data && -d $HOME/.local/share/cage ]]; then data="$HOME/.local/share/cage"; fi
-  config="$data/claude-accounts/$code/config"
-fi
 mkdir -p "$config"
 # Desktop's Code tab starts the CLI without Cage's launch flags. Link the
 # shared skills and instructions and add shared settings first; a conflict
@@ -467,5 +468,5 @@ desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --un
   --property=NotifyAccess=all --property="TimeoutStartSec=$start_timeout" --property=TimeoutStopSec=8 \
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
-  /bin/bash "$program" "$base" "$code" "$profile" "$action"
+  /bin/bash "$program" "$base" "$code" "$profile" "$action" "" "$config"
 launch_pending=
