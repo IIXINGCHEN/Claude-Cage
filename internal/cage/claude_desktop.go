@@ -67,6 +67,9 @@ var desktopFinish string
 //go:embed desktop-identity.py
 var desktopIdentity string
 
+//go:embed desktop-profile.py
+var desktopProfile string
+
 //go:embed desktop-history.py
 var desktopHistory string
 
@@ -116,11 +119,12 @@ func ClaudeDesktopInstallScript() string {
 	return ToolInstallPrelude() + AccountDesktopRunningScript + claudeDesktopInstall + "\n" + ClaudeDesktopProvisionScript()
 }
 
-// DesktopFileSupportScript installs the session FileChooser portal helper and
-// the start helper every desktop session uses, and syncs the shared host
-// transfer workspace. Each way of opening a desktop session runs it first.
+// DesktopFileSupportScript installs the file portal and session helpers
+// before launch. Send the profile migration over the existing stdin stream
+// to keep the SSH command within the Windows command-line limit.
 func DesktopFileSupportScript() string {
 	return fileInputScript() +
+		"sudo tee /usr/local/lib/desktop-profile.py >/dev/null <<'DESKTOP_PROFILE'\n" + desktopProfile + "\nDESKTOP_PROFILE\n" +
 		"sudo tee /usr/local/lib/desktop-history.py >/dev/null <<'DESKTOP_HISTORY'\n" + desktopHistory + "\nDESKTOP_HISTORY\n" +
 		"sudo tee /usr/local/lib/desktop-start.sh >/dev/null <<'DESKTOP_START'\n" + desktopStart + "\nDESKTOP_START\n" + `
 sudo install -d -m 0755 /etc/workbench

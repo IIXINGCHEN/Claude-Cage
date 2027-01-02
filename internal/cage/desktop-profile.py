@@ -211,7 +211,7 @@ def migrate(base, config):
     preserve_settings(other, active, preferences_only=both_used or has_sessions)
     duplicates = []
     if has_sessions:
-        history = runpy.run_path("/usr/local/lib/desktop-history.py")
+        history = runpy.run_path(str(Path(__file__).with_name("desktop-history.py")))
         duplicates = history["merge_profiles"](other, active, config)
 
     saved = archive(base, other, "current" if use_old else "legacy")

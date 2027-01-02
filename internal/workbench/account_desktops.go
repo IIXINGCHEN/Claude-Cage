@@ -19,9 +19,6 @@ import (
 //go:embed linux-account-desktop.sh
 var linuxAccountDesktopBody string
 
-//go:embed desktop_profile.py
-var desktopProfile string
-
 //go:embed browser_frames.py
 var browserFrames string
 
@@ -32,10 +29,7 @@ func browserFrameCommand(run string) string {
 }
 
 var linuxAccountDesktop = "stop_default_desktop() {\n" + stopDefaultDesktop + "\n}\n" +
-	strings.NewReplacer(
-		"@desktop_profile@", desktopProfile,
-		"@desktop_start_seconds@", fmt.Sprint(int(cage.ClaudeDesktopStartTimeout/time.Second)),
-	).Replace(linuxAccountDesktopBody)
+	strings.Replace(linuxAccountDesktopBody, "@desktop_start_seconds@", fmt.Sprint(int(cage.ClaudeDesktopStartTimeout/time.Second)), 1)
 
 type desktopEntry struct {
 	ImportedSessions  int    `json:"imported_sessions,omitempty"`

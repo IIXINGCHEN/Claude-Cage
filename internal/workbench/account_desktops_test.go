@@ -14,7 +14,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
@@ -703,6 +705,17 @@ desktop_start() {
 		if err != nil || strings.TrimSpace(string(out)) != fmt.Sprint(int(tc.want/time.Second)) {
 			t.Errorf("%s unit timeout %s, expected %v (%v)", tc.action, out, tc.want, err)
 		}
+	}
+}
+
+func TestAccountDesktopLauncherFitsWindows(t *testing.T) {
+	// Windows quotes the remote command again. Reserve the rest of the
+	// 32,767 UTF-16 units for ssh.exe, its options, paths and instance IDs.
+	launcher := shellescape.Quote(linuxAccountDesktop)
+	units := len(utf16.Encode([]rune(launcher))) + strings.Count(launcher, `"`)
+	t.Logf("quoted Desktop launcher: %d UTF-16 units", units)
+	if units > 30000 {
+		t.Fatalf("Desktop launcher leaves too little room for Windows SSH arguments")
 	}
 }
 

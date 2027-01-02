@@ -17,7 +17,7 @@ const migrationID = "0123456789abcdef01234567"
 
 // Run the embedded launcher up to systemd-run with a private account home.
 // The new service must see the complete profile before it starts.
-func profileLauncher() string {
+func profileLauncher(helper string) string {
 	script := strings.NewReplacer("test -x /usr/bin/claude-desktop", ":",
 		". /usr/local/lib/desktop-start.sh", `desktop_start() {
   touch "$base/started"
@@ -27,7 +27,7 @@ func profileLauncher() string {
 }
 desktop_follow() { wait "$1"; }`,
 		"/usr/local/bin/client_runtime.py", "/nonexistent-runtime",
-		"/usr/local/lib/desktop-history.py", "../cage/desktop-history.py",
+		"/usr/local/lib/desktop-profile.py", helper,
 		"/usr/bin/python3 -I /usr/local/lib/desktop-identity.py", "true",
 		" claude-desktop ${gpu_args", " true ${gpu_args").Replace(linuxAccountDesktop)
 	return `flock() { :; }
@@ -38,7 +38,7 @@ sudo() { :; }
 
 func launchProfile(t *testing.T, home, action string) (string, error) {
 	t.Helper()
-	cmd := exec.Command("/bin/bash", "-c", profileLauncher(), "--", migrationID, "default", "shared", "persistent", action)
+	cmd := exec.Command("/bin/bash", "-c", profileLauncher("../cage/desktop-profile.py"), "--", migrationID, "default", "shared", "persistent", action)
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -136,7 +136,7 @@ func TestDesktopProfileMigrationFailureStopsLaunch(t *testing.T) {
 	base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
 	putProfileFile(t, base+"/data/Cookies", "private")
 	putProfileFile(t, base+"/home/.config/Claude/os-entry-points.json", "{}")
-	cmd := exec.Command("/bin/bash", "-c", profileLauncher(), "--", migrationID, "default", "shared", "persistent", "start")
+	cmd := exec.Command("/bin/bash", "-c", profileLauncher("../cage/desktop-profile.py"), "--", migrationID, "default", "shared", "persistent", "start")
 	cmd.Env = []string{"HOME=" + home, "STATE=deactivating", "PATH=/usr/bin:/bin"}
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "desktop-profile-busy") {
 		t.Fatalf("moved files while service was stopping: %v %s", err, out)
@@ -204,12 +204,16 @@ func TestDesktopProfileAutomaticStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, func(command string) string {
-				// Skip installing system files and watching login events in this fixture.
+				// Install just the two helpers from the actual SSH input in the test home.
 				if strings.Contains(command, "systemd-run --quiet --pipe") {
-					return "cat >/dev/null"
+					return `awk '
+                        /^sudo tee .*\/desktop-(profile|history)\.py / {file=$3; sub(/^.*\//,"",file); next}
+                        /^DESKTOP_(PROFILE|HISTORY)$/ {file=""; next}
+                        file!="" {print > file}
+                    '`
 				}
 				if strings.Contains(command, shellescape.Quote(linuxAccountDesktop)) {
-					return strings.Replace(command, shellescape.Quote(linuxAccountDesktop), shellescape.Quote(profileLauncher()), 1)
+					return strings.Replace(command, shellescape.Quote(linuxAccountDesktop), shellescape.Quote(profileLauncher("./desktop-profile.py")), 1)
 				}
 				return "exit 1"
 			})
@@ -355,7 +359,7 @@ func TestDesktopProfileBoundAccountWithoutNewCodeList(t *testing.T) {
 	putProfileFile(t, base+"/data/claude_desktop_config.json", `{"preferences":{"theme":"dark"}}`)
 	putProfileFile(t, base+"/home/.config/Claude/claude_desktop_config.json", `{"preferences":{"layout":"wide"}}`)
 	putProfileFile(t, base+"/home/.config/Claude/Cookies", "current")
-	cmd := exec.Command("/bin/bash", "-c", profileLauncher(), "--", migrationID, migrationID, "shared", "persistent", "start")
+	cmd := exec.Command("/bin/bash", "-c", profileLauncher("../cage/desktop-profile.py"), "--", migrationID, migrationID, "shared", "persistent", "start")
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v", out, err)
