@@ -1014,7 +1014,6 @@ button.large {
   color: var(--ink);
   margin: 0;
 }
-.modal-confirmation .modal-body > p + p { margin-block-start: 8px; }
 .login-return { display: grid; gap: 8px; }
 .login-return button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-check {

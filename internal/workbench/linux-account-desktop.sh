@@ -162,7 +162,7 @@ if [[ $action == start && ( -e "$base/data" || -L "$base/data" ) ]]; then
     echo 'desktop-profile-busy' >&2
     exit 1
   fi
-  python3 -I - "$base" "${7:-}" "$config" <<'PYPROFILE'
+  python3 -I - "$base" "$config" <<'PYPROFILE'
 @desktop_profile@
 PYPROFILE
 fi

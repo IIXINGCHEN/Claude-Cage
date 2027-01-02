@@ -17,7 +17,6 @@ let instances = [
   { id: instanceA, account_id: accountA, number: 1, label: "工作账号", running: false, dedicated: false },
   { id: pendingB, number: 0, label: "待登录 Desktop", running: false, dedicated: false },
 ];
-const choices = new Map();
 const starts = [];
 let defaultStopped = 0;
 let defaultRemoved = false;
@@ -38,8 +37,6 @@ try {
     return route.fulfill({ json: { id: "job-default-stop", running: false } });
   });
 
-  const choiceJob = { id: "job-choice", kind: "desktop-instance-start", running: false, recovery: "desktop-profile-choice", error: "Choose data" };
-  await page.route("**/api/agent/jobs/job-choice", route => route.fulfill({ json: choiceJob }));
   await page.route("**/api/desktop-instances**", async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace("/api", "");
@@ -68,14 +65,7 @@ try {
       const target = instances.find((item) => item.id === id);
       if (!target) return route.fulfill({ status: 404, contentType: "text/plain", body: "Not found" });
       if (action === "vnc-credentials") return route.fulfill({ json: { password: "fixture1" } });
-      if (action === "start" && (id === instanceA || id === pendingB)) {
-        const { profile } = req.postDataJSON();
-        starts.push([id, profile]);
-        if (!choices.has(id) && !profile) {
-          return route.fulfill({ json: { id: choiceJob.id, running: true } });
-        }
-        if (profile) choices.set(id, profile);
-      }
+      if (action === "start") starts.push([id, req.postDataJSON()]);
       target.running = action === "start";
       return route.fulfill({ json: { id: "job-" + action, running: false } });
     }
@@ -102,39 +92,12 @@ try {
   await defaultButton.hover();
   assert.equal(await defaultActions.getByRole("button", { name: "关闭", exact: true }).count(), 0);
 
-  // A canceled choice must leave both profiles intact and the instance stopped.
-  const launch = page.getByRole("button", { name: "#01 工作账号 · 未启动", exact: true });
-  await launch.click();
-  const chooser = page.getByRole("dialog", { name: "打开 #01 工作账号 的 Claude Desktop" });
-  await chooser.waitFor({ timeout: 5000 });
-  const guidance = await chooser.innerText();
-  assert.match(guidance, /提示登录.*尝试恢复登录/);
-  assert.match(guidance, /正常聊天.*继续使用/);
-  assert.match(guidance, /同一账号和组织.*本地 Code 会话/);
-  assert.match(guidance, /普通聊天.*Claude 账号/);
-  assert.doesNotMatch(guidance, /备份|本地记录/);
-  const hideNames = value => page.evaluate(hidden => {
-    const key = "cage-hide-claude-account-names";
-    localStorage.setItem(key, hidden ? "1" : "0");
-    window.dispatchEvent(new StorageEvent("storage", { key }));
-  }, value);
-  await hideNames(true);
-  const masked = page.getByRole("dialog", { name: "打开 #01 Claude 账号 的 Claude Desktop" });
-  await masked.waitFor();
-  assert.doesNotMatch(await masked.innerText(), /工作账号/);
-  await hideNames(false);
-  await chooser.waitFor();
-  await page.keyboard.press("Escape");
-  await chooser.waitFor({ state: "hidden" });
-  assert.deepEqual(starts, [[instanceA, undefined]]);
-  assert.equal(instances[1].running, false);
-  await launch.click();
-  await chooser.getByRole("button", { name: "尝试恢复登录" }).click();
-
   // Account name changes update both the open pane and the sidebar.
+  await page.getByRole("button", { name: "#01 工作账号 · 未启动", exact: true }).click();
   const pane = page.locator(`#desktop-pane-${instanceA}`);
   await pane.waitFor();
-  assert.deepEqual(starts, [[instanceA, undefined], [instanceA, undefined], [instanceA, "legacy"]]);
+  assert.deepEqual(starts, [[instanceA, {}]]);
+  assert.equal(await page.getByRole("dialog").count(), 0);
   await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
   await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
   const runningRowButton = page.getByRole("button", { name: "#01 工作账号 · 运行中", exact: true });
@@ -163,10 +126,10 @@ try {
 
   // Clicking the flat row opens the sole remaining instance directly.
   await flatDesktopButton.click();
-  await page.getByRole("dialog").getByRole("button", { name: "继续使用" }).click();
   const pendingPane = page.locator(`#desktop-pane-${pendingB}`);
   await pendingPane.waitFor();
-  assert.equal(choices.get(pendingB), "current");
+  assert.deepEqual(starts.filter(([id]) => id === pendingB), [[pendingB, {}]]);
+  assert.equal(await page.getByRole("dialog").count(), 0);
 
   // Hovering the flat row shows only the stop action (no delete/rename).
   await flatDesktopButton.hover();

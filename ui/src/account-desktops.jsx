@@ -42,7 +42,6 @@ import {
   flatDesktopTooltip,
   hasDefaultDesktop,
   isMultiDesktopMode,
-  needsDesktopProfileChoice,
   showDefaultDesktop,
   pasteActiveDesktopPane,
   soleDesktopInstance,
@@ -54,11 +53,6 @@ import { closestSplitEdge, terminalGeometry } from "./terminal-splits.mjs";
 import { SplitDivider, useSplitSize } from "./terminal-split-view";
 
 const entry = (id) => "/desktop-instances/" + id;
-
-function desktopDialogTitles(account, format) {
-  const privateTitle = format(title(anonymousDesktop(account, translate)));
-  return { privateTitle, title: format(title(account)) };
-}
 
 function DesktopAccountLabel({ account }) {
   return <>
@@ -220,7 +214,8 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       if (
         action === "stop" &&
         !(await confirm({
-          ...desktopDialogTitles(account, name => translate("关闭 {0}？", name)),
+          title: translate("关闭 {0}？", title(hideNames ? anonymousDesktop(account, translate) : account)),
+          privateTitle: translate("关闭 {0}？", title(anonymousDesktop(account, translate))),
           body: translate(account.browser_profile ? "关闭前请先保存该浏览器和 Desktop 中的工作。" : "请先保存这个 Desktop 中的工作。"),
           confirm: translate("关闭实例"),
           anchor,
@@ -275,35 +270,15 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       }
       const switching = account.running && (action === "start" || action === "browser");
       if (action !== "focus") {
-        const run = async input => {
-          let job = await api(entry(account.id) + "/" + action, input);
-          // The controller can wake this request as soon as focus is confirmed.
-          // Older controllers ignore wait and continue with normal polling.
-          if (switching && job.running) job = await api("/agent/jobs/" + job.id + "?wait=1");
-          let delay = switching ? 150 : 500;
-          while (job.running) {
-            await new Promise((resolve) => setTimeout(resolve, delay));
-            delay = Math.min(delay * 2, 500);
-            job = await api("/agent/jobs/" + job.id);
-          }
-          return job;
-        };
-        let job = await run(url ? { url } : {});
-        if (action === "start" && needsDesktopProfileChoice(job)) {
-          const restore = translate("尝试恢复登录");
-          const keep = translate("继续使用");
-          const selected = await confirm({
-            ...desktopDialogTitles(account, name => translate("打开 {0} 的 Claude Desktop", name)),
-            body: [
-              translate("同一账号和组织下，Cage 会自动合并有正文的本地 Code 会话。"),
-              translate("普通聊天跟随 Claude 账号，不会跨账号合并。"),
-              translate("更新后能正常聊天？选「{0}」。又提示登录？选「{1}」。", keep, restore),
-            ],
-            secondary: restore,
-            confirm: keep,
-          });
-          if (selected !== true && selected !== "secondary") return;
-          job = await run({ profile: selected === "secondary" ? "legacy" : "current" });
+        let job = await api(entry(account.id) + "/" + action, url ? { url } : {});
+        // The controller can wake this request as soon as focus is confirmed.
+        // Older controllers ignore wait and continue with normal polling.
+        if (switching && job.running) job = await api("/agent/jobs/" + job.id + "?wait=1");
+        let delay = switching ? 150 : 500;
+        while (job.running) {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          delay = Math.min(delay * 2, 500);
+          job = await api("/agent/jobs/" + job.id);
         }
         if (job.error || job.canceled) throw new Error(localizeBackendMessage(job.error || "操作已取消", translate));
       }

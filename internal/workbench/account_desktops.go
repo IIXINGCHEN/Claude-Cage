@@ -71,7 +71,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var page, profileChoice string
+	var page string
 	var size displaySize
 	var scale string
 	if action == "resize" {
@@ -96,20 +96,6 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
 			page = browserHomeURL(s.preferences)
 			s.mu.Unlock()
-		}
-	} else if action == "start" {
-		var input struct {
-			Profile string `json:"profile"`
-		}
-		if !readJSON(w, r, &input) {
-			return
-		}
-		switch input.Profile {
-		case "", "legacy", "current":
-			profileChoice = input.Profile
-		default:
-			http.Error(w, "Desktop 数据选择无效", http.StatusBadRequest)
-			return
 		}
 	} else if r.Method == "POST" {
 		var input struct{}
@@ -269,7 +255,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 			return s.openAccountBrowserPage(ctx, owner, browserLink{URL: page})
 		}
-		return s.changeAccountDesktopWithProfile(ctx, id, owner, action, profileChoice)
+		return s.changeAccountDesktop(ctx, id, owner, action)
 	})
 }
 
@@ -334,10 +320,6 @@ on_display() {
 }
 
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
-	return s.changeAccountDesktopWithProfile(parent, instance, account, action, "")
-}
-
-func (s *Server) changeAccountDesktopWithProfile(parent context.Context, instance string, account claudeAccount, action, choice string) error {
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
 	}
@@ -409,9 +391,6 @@ if [[ ! -e "$base/data" ]]; then mkdir -p "$base/home/.config/Claude"; fi`, inst
 		observe = "1"
 	}
 	command := fmt.Sprintf("exec /bin/bash -c %s -- %s %s %s %s %s %s", shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action, observe)
-	if choice != "" {
-		command += " " + shellescape.Quote(choice)
-	}
 	cmd := s.link().sshProgram(ctx, sshExecutable(), "-oLogLevel=ERROR", false, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = bytes.NewReader(key)
 	output, err := cmd.CombinedOutput()
@@ -447,12 +426,10 @@ if [[ ! -e "$base/data" ]]; then mkdir -p "$base/home/.config/Claude"; fi`, inst
 	return nil
 }
 
-// Match only the launcher's fixed error line. Never pass application output to the chooser.
+// Match only the launcher's fixed error line. Keep raw application output private.
 func desktopProfileProblem(output []byte) error {
 	for _, line := range bytes.Split(output, []byte("\n")) {
 		switch string(bytes.TrimSpace(line)) {
-		case "desktop-profile-choice":
-			return &jobRecoveryError{Recovery: "desktop-profile-choice", Err: errors.New("检测到两份 Desktop 数据，请在工作台打开此账号的 Desktop 并选择使用哪一份")}
 		case "desktop-profile-busy":
 			return errors.New("尚未确认原 Desktop 已关闭，请稍后重新打开")
 		case "desktop-profile-unavailable":

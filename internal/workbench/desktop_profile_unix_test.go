@@ -156,14 +156,46 @@ func TestDesktopProfileMigrationFailureStopsLaunch(t *testing.T) {
 	checkProfileFile(t, base+"/home/.config/Claude/os-entry-points.json", "{}")
 }
 
-func TestDesktopProfileConflict(t *testing.T) {
-	for _, choice := range []string{"current", "legacy"} {
-		t.Run(choice, func(t *testing.T) {
+// Construct only the metadata available before Desktop starts. No cookie value
+// is needed to choose a profile, and unrelated long-lived cookies are common.
+func putDesktopCookies(t *testing.T, folder, state string) {
+	t.Helper()
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("python3", "-I", "-c", `import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("CREATE TABLE cookies(host_key TEXT, name TEXT, has_expires INTEGER, expires_utc INTEGER)")
+    past, future = 13222310400000000, 16725225600000000
+    state = sys.argv[2]
+    if state != "expired":
+        db.execute("INSERT INTO cookies VALUES('.claude.ai','theme',1,?)", (future,))
+        db.execute("INSERT INTO cookies VALUES('.example.test','sessionKey',1,?)", (future,))
+    db.execute("INSERT INTO cookies VALUES('.claude.ai','sessionKey',1,?)",
+               (future if state == "live" else past,))`, folder+"/Cookies", state)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+}
+
+func TestDesktopProfileAutomaticStart(t *testing.T) {
+	for _, tc := range []struct{ name, old, current, want string }{
+		{"only old login looks usable", "live", "stale", "legacy"},
+		{"only current login looks usable", "stale", "live", "current"},
+		{"both look usable", "live", "live", "current"},
+		{"both expired", "expired", "expired", "current"},
+		{"neither known", "", "", "current"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			home := newLocalGuest(t).home
 			base := filepath.Join(home, ".local/share/desktop-profiles", migrationID)
 			old, current := base+"/data", base+"/home/.config/Claude"
-			putProfileFile(t, old+"/Cookies", "legacy")
-			putProfileFile(t, current+"/Cookies", "current")
+			putProfileFile(t, old+"/Local Storage/marker", "legacy")
+			putProfileFile(t, current+"/Local Storage/marker", "current")
+			if tc.old != "" {
+				putDesktopCookies(t, old+"/Network", tc.old)
+				putDesktopCookies(t, current, tc.current)
+			}
 			const config = "/claude_desktop_config.json"
 			putProfileFile(t, old+config, `{"preferences":{"theme":"dark","legacy":true},"mcpServers":{"old":{}}}`)
 			putProfileFile(t, current+config, `{"preferences":{"theme":"light","current":true},"mcpServers":{"new":{}}}`)
@@ -181,27 +213,16 @@ func TestDesktopProfileConflict(t *testing.T) {
 				}
 				return "exit 1"
 			})
-			start := func(body string) Job {
-				t.Helper()
-				r := request(s, "POST", "/api/desktop-instances/"+migrationID+"/start", s.origin, body, true)
+			for i := 0; i < 2; i++ {
+				r := request(s, "POST", "/api/desktop-instances/"+migrationID+"/start", s.origin, "{}", true)
 				if r.Code != 200 {
 					t.Fatalf("start: %d %s", r.Code, r.Body.String())
 				}
-				return awaitJobIdle(t, &s.jobs)
-			}
-			if job := start("{}"); job.Recovery != "desktop-profile-choice" {
-				t.Fatalf("no choice offered: %+v", job)
-			}
-			checkProfileFile(t, old+"/Cookies", "legacy")
-			checkProfileFile(t, current+"/Cookies", "current")
-			if _, err := os.Stat(base + "/started"); !os.IsNotExist(err) {
-				t.Fatal("started before selection")
-			}
-			for _, body := range []string{`{"profile":"` + choice + `"}`, "{}"} {
-				if job := start(body); job.Error != "" || job.Canceled {
-					t.Fatalf("start after selection: %+v", job)
+				if job := awaitJobIdle(t, &s.jobs); job.Error != "" || job.Canceled || job.Recovery != "" {
+					t.Fatalf("ordinary start should open Desktop without user input: %+v", job)
 				}
-				checkProfileFile(t, current+"/Cookies", choice)
+				checkProfileFile(t, current+"/Local Storage/marker", tc.want)
+				checkProfileFile(t, base+"/started", "")
 			}
 			var merged struct {
 				Preferences map[string]any
@@ -209,7 +230,7 @@ func TestDesktopProfileConflict(t *testing.T) {
 			}
 			data, err := os.ReadFile(current + config)
 			theme, server := "dark", "old"
-			if choice == "current" {
+			if tc.want == "current" {
 				theme, server = "light", "new"
 			}
 			if err != nil || json.Unmarshal(data, &merged) != nil || merged.Preferences["theme"] != theme ||
@@ -217,12 +238,12 @@ func TestDesktopProfileConflict(t *testing.T) {
 				len(merged.MCPServers) != 1 || merged.MCPServers[server] == nil {
 				t.Fatalf("preference merge changed selected profile or tools: %s %v", data, err)
 			}
-			archives, err := filepath.Glob(base + "/desktop-archives/*/profile/Cookies")
+			archives, err := filepath.Glob(base + "/desktop-archives/*/profile/Local Storage/marker")
 			if err != nil || len(archives) != 1 {
 				t.Fatalf("missing or repeated backup: %v %v", archives, err)
 			}
 			other := "legacy"
-			if choice == "legacy" {
+			if tc.want == "legacy" {
 				other = "current"
 			}
 			checkProfileFile(t, archives[0], other)
@@ -286,27 +307,18 @@ func TestDesktopProfileJoinsOnlyUsableCodeSessions(t *testing.T) {
 				}
 			}
 			putProfileFile(t, active+index+"deleted_"+deleted, "")
-			putProfileFile(t, active+"/Cookies", "keep")
+			putProfileFile(t, active+"/Local Storage/marker", "keep")
+			putDesktopCookies(t, active, "live")
 			putProfileFile(t, other+"/Cache/cache-entry", "discard")
-			arg := choice
 			if choice == "expired" {
-				arg = ""
-				cmd := exec.Command("python3", "-I", "-c", `import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("CREATE TABLE cookies(has_expires INTEGER,expires_utc INTEGER)")
-    db.execute("INSERT INTO cookies VALUES(1,13222310400000000)")`, other+"/Cookies")
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("%s: %v", out, err)
-				}
+				putDesktopCookies(t, other, "expired")
 			} else {
-				putProfileFile(t, other+"/Cookies", "unverified")
+				putDesktopCookies(t, other, "stale")
 			}
-			cmd := exec.Command("/bin/bash", "-c", profileLauncher(), "--", migrationID, "default", "shared", "persistent", "start", "0", arg)
-			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
-			if out, err := cmd.CombinedOutput(); err != nil {
+			if out, err := launchProfile(t, home, "start"); err != nil {
 				t.Fatalf("%s: %v", out, err)
 			}
-			checkProfileFile(t, current+"/Cookies", "keep")
+			checkProfileFile(t, current+"/Local Storage/marker", "keep")
 			for _, id := range []string{before, after} {
 				raw, err := os.ReadFile(current + index + "local_" + id + ".json")
 				var row map[string]any

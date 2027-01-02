@@ -79,7 +79,6 @@ import {
   showDefaultDesktop,
   soleDesktopInstance,
   isMultiDesktopMode,
-  needsDesktopProfileChoice,
   workbenchAudioEnabled,
   workbenchYieldsClipboard,
 } from "./account-desktop-state.mjs";
@@ -1321,7 +1320,7 @@ function App() {
         ) {
           lastJob.current = next.job.id;
           await refreshSettings();
-          if (next.job.error && !needsDesktopProfileChoice(next.job)) notify(next.job.error);
+          if (next.job.error) notify(next.job.error);
         }
         if (next.ready) {
           const receivedScope = terminalLayoutScope(next, clientStorageKey("cage-terminal-splits"));
@@ -2260,7 +2259,7 @@ function App() {
           }
         >
           <div className="modal-body">
-            {Array.isArray(dialog.body) ? dialog.body.map(line => <p key={line}>{line}</p>) : <p>{tr(dialog.body)}</p>}
+            <p>{tr(dialog.body)}</p>
             {dialog.check && <label className="modal-check">
               <input type="checkbox" checked={Boolean(dialog.checked)} disabled={dialog.pending}
                 onChange={event => {

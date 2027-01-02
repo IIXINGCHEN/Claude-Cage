@@ -17,12 +17,12 @@ SETTINGS = {"claude_desktop_config.json", "os-entry-points.json"}
 CACHES = {"logs", "Crashpad", "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"}
 
 
-def expired_database(path):
-    # Only discard a complete Chromium database when every cookie has
-    # explicitly expired. Never read cookie values or alter a live database.
+def cookie_status(path):
+    # Only inspect metadata of a stopped, checkpointed Chromium store. A
+    # future expiry is a hint, never proof that the server accepts a login.
     if path.is_symlink() or not path.is_file() or any(
             os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")):
-        return False
+        return None
     now = (int(time.time()) + 11644473600) * 1_000_000  # Chromium epoch: 1601
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
@@ -30,9 +30,21 @@ def expired_database(path):
             total, expired = db.execute(
                 "SELECT count(*), count(CASE WHEN has_expires=1 AND typeof(expires_utc)='integer' "
                 "AND expires_utc>0 AND expires_utc<=? THEN 1 END) FROM cookies", (now,)).fetchone()
-            return total == expired
+            if total == expired:
+                return "expired"
+            if db.execute(
+                    "SELECT 1 FROM cookies WHERE host_key IN ('claude.ai','.claude.ai') "
+                    "AND name='sessionKey' AND has_expires=1 AND typeof(expires_utc)='integer' "
+                    "AND expires_utc>? LIMIT 1", (now,)).fetchone():
+                return "possible-login"
     except sqlite3.Error:
-        return False
+        return None
+    return None
+
+
+def possible_login(profile):
+    return any(not folder.is_symlink() and cookie_status(folder / "Cookies") == "possible-login"
+               for folder in (profile, profile / "Network"))
 
 
 def has_profile_data(folder):
@@ -43,10 +55,10 @@ def has_profile_data(folder):
             continue
         if entry.name in CACHES | {"claude-code-sessions"} and entry.is_dir():
             continue
-        if entry.name == "Cookies" and expired_database(entry):
+        if entry.name == "Cookies" and cookie_status(entry) == "expired":
             continue
         if entry.name == "Network" and entry.is_dir() and all(
-                item.name == "Cookies" and expired_database(item) for item in entry.iterdir()):
+                item.name == "Cookies" and cookie_status(item) == "expired" for item in entry.iterdir()):
             continue
         return True
     return False
@@ -162,7 +174,7 @@ def discard_redundant(inactive, active, duplicates):
     for folder in (inactive, inactive / "Network"):
         if folder.is_symlink() or not folder.is_dir():
             continue
-        if expired_database(folder / "Cookies"):
+        if cookie_status(folder / "Cookies") == "expired":
             (folder / "Cookies").unlink()
         if folder != inactive:
             remove_empty(folder)
@@ -171,7 +183,7 @@ def discard_redundant(inactive, active, duplicates):
     remove_empty(inactive.parent.parent)
 
 
-def migrate(base, choice, config):
+def migrate(base, config):
     old = base / "data"
     current = base / "home/.config/Claude"
     for folder in (old, current):
@@ -186,10 +198,13 @@ def migrate(base, choice, config):
         return
     old_used, current_used = has_profile_data(old), has_profile_data(current)
     both_used = old_used and current_used
-    if both_used and choice not in ("current", "legacy"):
-        raise SystemExit("desktop-profile-choice")
-    use_old = old_used and (not current_used or choice == "legacy")
-    if not old_used and not current_used:
+    if both_used:
+        # Keep the current profile on ties, including two unknown logins.
+        # Desktop handles revocation and sign-in during its normal launch.
+        use_old = possible_login(old) and not possible_login(current)
+    elif old_used or current_used:
+        use_old = old_used
+    else:
         use_old = (old / "claude-code-sessions").is_dir() and not (current / "claude-code-sessions").is_dir()
     active, other = (old, current) if use_old else (current, old)
     has_sessions = (other / "claude-code-sessions").is_dir()
@@ -215,6 +230,6 @@ def migrate(base, choice, config):
 
 if __name__ == "__main__":
     try:
-        migrate(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
+        migrate(Path(sys.argv[1]), Path(sys.argv[2]))
     except (ValueError, OSError, RuntimeError):
         raise SystemExit("desktop-profile-unavailable")
